@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090f1e">
+  <meta name="description" content="Explore Rich-State Cellular Automata through interactive demonstrations.">
+  <title>RSCA — Interactive demonstrations</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin:0; min-height:100vh; background:#090f1e; color:#eaf1ff; }
+    .shell { max-width:980px; margin:auto; padding:clamp(24px,6vw,72px) 24px 64px; }
+    header { display:flex; gap:16px; justify-content:space-between; align-items:center; margin-bottom:clamp(54px,9vw,110px); }
+    .brand { color:#f0f5ff; text-decoration:none; font-weight:800; font-size:20px; letter-spacing:.09em; }
+    .small { font-size:13px; color:#9baed0; font-weight:500; }
+    .eyebrow { color:#59eac6; font:700 12px/1.4 system-ui,sans-serif; text-transform:uppercase; letter-spacing:.20em; }
+    h1 { font-size:clamp(36px,7vw,64px); line-height:1.06; margin:16px 0 22px; max-width:750px; letter-spacing:-.045em; }
+    .lead { max-width:670px; color:#acbbd2; font-size:clamp(16px,2vw,19px); line-height:1.65; }
+    section { margin-top:64px; }
+    .section-label { font-weight:700; font-size:13px; color:#9db1ce; text-transform:uppercase; letter-spacing:.16em; margin-bottom:20px; }
+    .game { border:1px solid #30415f; background:linear-gradient(135deg,#141e34,#101828 75%); border-radius:22px; display:grid; grid-template-columns:1fr minmax(160px,260px); gap:22px; padding:clamp(22px,4vw,36px); align-items:center; }
+    .game h2 { font-size:clamp(25px,4vw,36px); margin:0 0 12px; }
+    .game p { color:#acbbd2; line-height:1.65; max-width:480px; margin:0 0 22px; }
+    .badge { display:inline-block; border:1px solid #3e6681; color:#72e5cb; border-radius:999px; padding:6px 12px; font-size:12px; font-weight:700; margin-bottom:20px; }
+    .play { display:inline-flex; align-items:center; justify-content:center; min-height:48px; padding:13px 24px; text-decoration:none; color:#06151a; background:#5ff2cb; border-radius:12px; font-size:15px; font-weight:800; }
+    .play:hover { background:#91ffe3; }
+    a:focus-visible { outline:3px solid #fff; outline-offset:4px; }
+    .board { display:grid; width:min(100%,244px); aspect-ratio:1; grid-template-columns:repeat(3,1fr); gap:6px; justify-self:center; }
+    .cell { display:grid; place-items:center; background:#212a45; border:1px solid #354364; border-radius:8px; font:800 clamp(25px,5vw,54px)/1 system-ui,sans-serif; }
+    .x { color:#ffbd5b; } .o { color:#57d8ff; }
+    footer { border-top:1px solid #26364f; margin-top:80px; padding-top:22px; font-size:13px; line-height:1.5; color:#8f9fb6; }
+    footer a { color:#9cebd6; }
+    @media (max-width:620px) { .game { grid-template-columns:1fr; } .board { width:168px; margin-top:4px; } }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <a class="brand" href="index.html">RSCA</a>
+      <span class="small">Rich-State Cellular Automata</span>
+    </header>
+    <main>
+      <span class="eyebrow">Interactive experiments</span>
+      <h1>Choose a simulation.</h1>
+      <p class="lead">Small, visible computers built from deterministic local rules. The landing page is ordinary HTML; each simulation runs independently.</p>
+      <section aria-labelledby="games-title">
+        <div class="section-label" id="games-title">Games</div>
+        <article class="game">
+          <div>
+            <span class="badge">Playable · 24-bit CA</span>
+            <h2>Tic-Tac-Toe</h2>
+            <p>Play against a strategy encoded directly into a cellular automaton. Watch touch signals, memory lookup, and return pulses travel through the circuitry.</p>
+            <a class="play" href="tiktaktoe.html">Play Tic-Tac-Toe&nbsp; →</a>
+          </div>
+          <div class="board" aria-label="Decorative Tic-Tac-Toe board showing X and O">
+            <span class="cell x">×</span><span class="cell"></span><span class="cell o">○</span>
+            <span class="cell"></span><span class="cell x">×</span><span class="cell"></span>
+            <span class="cell o">○</span><span class="cell"></span><span class="cell x">×</span>
+          </div>
+        </article>
+      </section>
+    </main>
+    <footer>RSCA is an exploration of large-alphabet cellular automata. <a href="https://github.com/simsim314/RSCA-Rich-State-Cellular-Automata">Source repository</a></footer>
+  </div>
+</body>
+</html>

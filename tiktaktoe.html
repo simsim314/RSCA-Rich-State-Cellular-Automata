@@ -1,0 +1,428 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><meta name="theme-color" content="#101022"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><title>CA Tic-Tac-Toe — Gradient Strike</title><style>html,body{margin:0;width:100%;height:100%;height:100dvh;overflow:hidden;background:#101022;overscroll-behavior:none;touch-action:none}canvas{position:fixed;inset:0;width:100%;height:100%;height:100dvh;display:block;image-rendering:auto;touch-action:none}#signals{pointer-events:none}#fullscreenGate{position:fixed;inset:0;z-index:10;background:#101022;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:22px;color:#ecf2ff;font:600 20px system-ui;text-align:center;padding:22px;box-sizing:border-box}#fullscreenGate[hidden]{display:none}#fullscreenButton{background:#35d05b;color:#071426;border:0;border-radius:8px;font:800 18px system-ui;padding:20px 26px}#fullscreenMessage{font:400 14px system-ui;color:#b3c8e7;max-width:350px} </style></head><body><div id="fullscreenGate"><div>NEON CELLULAR TIC-TAC-TOE</div><button id="fullscreenButton">ENTER FULLSCREEN CA</button><div id="fullscreenMessage">Native resolution for board and lettering. Moving signals use a single 9-pixel-wide color gradient with a diagonal leading edge. Every moving signal is driven by local 24-bit cell states.</div></div><canvas id="screen" aria-label="Tic tac toe cellular automaton: touch a square to play, touch CLEAR to reset; all play logic occurs in local CA cells"></canvas><canvas id="signals" aria-hidden="true"></canvas><script>
+'use strict';
+// The same homogeneous 24-bit CA runs at native resolution; enlarged light is display-only, never a game operation.
+const T={STATIC:0,WIRE:1,BOARD:2,BUTTON:3,STATUS:4,CTRL:5,QUERY:6,ROM:7,RETURN:8,TRACE:9,MEMVIEW:10,CORNER:11,QBIT:12,RESPONSE:13,RETURN_TOP:14,QPAST:15};
+const DX=[-1,0,1,-1,1,-1,0,1],DY=[-1,-1,-1,0,0,1,1,1],OP=[7,6,5,4,3,2,1,0];
+const P3=Array.from({length:9},(_,i)=>3**i),LINES=[[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]],ORDER=[4,0,2,6,8,1,3,5,7];
+
+// 72 symmetry-canonical responses. Decoded ONLY to initialize physical CA ROM cells.
+// No game lookup uses this array after the CA grid has been built.
+const ROM64='AAAVAAA1AAUXAAVoAAXHAAfmAApjAArCAAwHAAxhAAy5AAzYAA03ABf3ABhXABjZABj4ABsDABtZABu5ADPBADQYADWSADhIADiZADi4ADkUADpYADqxAEMSAEVTAEZZAEaoAEc5AEfYAEgUAEizAEmxAEoJAEpZAErZAEupAFLTAFPZAFQpAFa0AFipAHAUAHLxAHZTAHcJAHcoAIB4AIEoAKHpAM8iAM9hANKCANQpANvjANyiAOEpAQlpAQmiAQnpAc3yAdToAdaGAeCCAePiAeWIAhsC';
+const shifts=Array.from({length:8},(_,t)=>Array.from({length:9},(_,i)=>{
+ let x=i%3,y=(i/3)|0;if(t&4)x=2-x;
+ for(let k=0;k<(t&3);k++){const nx=2-y;y=x;x=nx;}
+ return x+3*y;
+}));
+function normalize(p){let best=32768,trans=0;
+ for(let t=0;t<8;t++){let z=0;for(let i=0;i<9;i++)z+=digit(p,i)*P3[shifts[t][i]];
+  if(z<best){best=z;trans=t;}
+ }return {p:best,t:trans};
+}
+const digit=(p,i)=>Math.floor(p/P3[i])%3;
+function outcome(p){for(const [a,b,c] of LINES){const v=digit(p,a);if(v&&v===digit(p,b)&&v===digit(p,c))return v;}for(let i=0;i<9;i++)if(!digit(p,i))return 0;return 3;}
+const kind=s=>s&15,par=s=>(s>>>4)&7,up=s=>(s>>>7)&15,down=s=>(s>>>11)&31,glyph=s=>(s>>>16)&3,mark=s=>(s>>>18)&3,id=s=>s>>>20;
+const isTree=t=>t===T.WIRE||t===T.BUTTON||t===T.STATUS||t===T.CORNER;
+// Explicit 18-bit board key: X[0..8] and O[0..8], row-major.
+function masks(p){let x=0,o=0;for(let i=0;i<9;i++){const d=digit(p,i);if(d===1)x|=1<<i;else if(d===2)o|=1<<i;}return x|(o<<9);}
+const keybits=s=>(s>>>4)&0x3ffff;
+const valid=s=>!!(s&0x400000);
+const board=(x,y,d,u=0,c=0,m=0)=>T.BOARD|(x<<4)|(y<<10)|(d<<16)|(u<<18)|(c<<19)|(m<<21);
+const bxval=s=>(s>>>4)&63,byval=s=>(s>>>10)&63,bd=s=>[0,1,3][(s>>>16)&3],bu=s=>(s>>>18)&1,bc=s=>(s>>>19)&3,bm=s=>(s>>>21)&3;
+function shape(s,m){const x=(bxval(s)+.5)/64-.5,y=(byval(s)+.5)/64-.5;return m===1?Math.abs(x)<.32&&Math.abs(y)<.32&&(Math.abs(x-y)<.045||Math.abs(x+y)<.045):m===2?Math.abs(Math.hypot(x,y)-.30)<.035:false;}
+// Trie packets are serial: 1=red zero, 2=green one, 3=end.
+// Wire/test: type 4, parent 3, token 2, route 2, expected 1,
+// return coordinate 4, trail kind 3, trail age 5 = 24 bits.
+const serial=(p=0,gap=0)=>T.QUERY|(p<<4)|(gap<<23);
+const serialReg=s=>(s>>>4)&0x7ffff;
+const serialToken=s=>!serialReg(s)||s>>>23?0:serialReg(s)===1?3:1+(serialReg(s)&1);
+const tok=s=>(s>>>7)&3,route=s=>(s>>>9)&3,expected=s=>(s>>>11)&1;
+const back=s=>(s>>>12)&15,trailKind=s=>(s>>>16)&7,trailAge=s=>s>>>19;
+const wire=(t,d,expect=0)=>t|(d<<4)|(expect<<11);
+const leaf=(d,xy,active=0)=>T.RESPONSE|(d<<4)|(xy<<7)|(active<<11);
+const trieType=t=>t===T.ROM||t===T.RETURN||t===T.RESPONSE;
+function returning(s){return kind(s)===T.RESPONSE?((s>>>11)&1)?1+((s>>>7)&15):0:back(s);}
+function incoming(s,n){const d=par(s),a=n[d],t=kind(a);if(t===T.QUERY)return serialToken(a);if(t===T.RETURN)return tok(a);if(t===T.ROM&&((d===3&&route(a)===1)||(d===1&&route(a)===2)))return tok(a);return 0;}
+const tree=(t,d,i=0,g=0,m=0)=>t|(d<<4)|(g<<16)|(m<<18)|(i<<20);
+const ctrl=(p,c)=>T.CTRL|(p<<4)|(c<<19),position=s=>(s>>>4)&32767,phase=s=>s>>>19;
+const TRAIL_AGE=31; // Local 5-bit gradient age: bright moving front followed by a green tail.
+const WIRE_TRAIL=28; // Keep board/control pulses visible; lives in each wire cell.
+// Control codes: 0 human, 1..9 X, 10..18 O, 20 busy, 21 X win, 22 O win, 23 draw, 24 clear.
+function rule(s,n){
+ const t=kind(s);
+ if(t===T.STATIC)return s;
+ if(t===T.BOARD){
+  const d=bd(s),a=n[d],at=kind(a);let u=0,c=0,m=bm(s);
+  for(let k=0;k<8;k++){const b=n[k];if(kind(b)===T.BOARD&&bd(b)===OP[k]&&bu(b))u=1;}
+  if(at===T.BOARD)c=bc(a);else if(at===T.CORNER){const z=down(a);c=z===24?3:z===id(a)?1:z===id(a)+9?2:0;}
+  if(c)m=c===3?0:c;
+  return (s&0x3ffff)|(u<<18)|(c<<19)|(m<<21)|((shape(s,m)?1:0)<<23);
+ }
+ if(isTree(t)){
+  let u=0;const d=par(s),a=n[d],at=kind(a);
+  for(let k=0;k<8;k++){const b=n[k];if(isTree(kind(b))&&par(b)===OP[k]){const v=up(b);if(v===10||(!u&&v))u=v;}else if(t===T.CORNER&&kind(b)===T.BOARD&&bd(b)===OP[k]&&bu(b))u=id(s);}
+  let c=isTree(at)?down(a):at===T.CTRL?phase(a):0;
+  if(c===20)c=0;
+  let m=mark(s),i=id(s),g=glyph(s);
+  if(t===T.CORNER){
+   // Draw X locally as soon as the touch reaches this square's corner.
+   // The same upstream request continues independently toward central board memory.
+   // Delayed X commands from the central controller are intentionally ignored.
+   if(c===24)m=0;
+   else if(c===i+9)m=2; // O draws only when a response returns through the controller.
+   else if(u===i&&mark(s)===0){m=1;c=i;}
+   else c=0;
+  }else if(t===T.STATUS){ // individual label regions carry one status ID
+   let status=0;if(c>=1&&c<=9)status=2;else if(c>=10&&c<=18||c===24)status=1;else if(c>=21&&c<=23)status=c-18;
+   if(status)m=status===i&&(g&1)?1:0;
+  }
+  if(t===T.WIRE){ // use unused wire bits for a local fading signal trail
+   const old=s>>>16, signal=u===10||c===24?3:u?1:c>=1&&c<=18?2:0;
+   const trail=signal?(signal<<6)|WIRE_TRAIL:(old&63)>1?(old&192)|((old&63)-1):0;
+   return (s&127)|(u<<7)|(c<<11)|(trail<<16);
+  }
+  return (s&0xf3007f)|(u<<7)|(c<<11)|(m<<18);
+ }
+ if(t===T.CTRL){
+  const p=position(s),c=phase(s);let request=0,reply=0;
+  for(let k=0;k<8;k++){const b=n[k];if(isTree(kind(b))&&par(b)===OP[k]){const v=up(b);if(v===10||(!request&&v))request=v;}if(kind(b)===T.ROM&&k===7&&returning(b))reply=returning(b);}
+  if(request===10){if(c===20||c===25||(c>=1&&c<=9&&!outcome(p)))return reply?ctrl(0,24):ctrl(p,25);return ctrl(0,24);}
+  if(c===24)return ctrl(0,0);
+  if(c>=1&&c<=9){const o=outcome(p);return ctrl(p,o?o+20:20);}
+  if(c>=10&&c<=18){const o=outcome(p);return ctrl(p,o?o+20:0);}
+  if(c===25&&reply)return ctrl(0,24);
+  if(c===20&&reply){const x=(reply-1)&3,y=((reply-1)>>>2)&3,canonical=x+3*y;const i=shifts[normalize(p).t].indexOf(canonical);if(x<3&&y<3&&i>=0&&!digit(p,i))return ctrl(p+2*P3[i],i+10);}
+  if(c===0&&request>=1&&request<=9&&!digit(p,request-1))return ctrl(p+P3[request-1],request);
+  return s;
+ }
+ if(t===T.QUERY){
+  const reg=serialReg(s);if(reg)return s>>>23?serial(reg):serial(reg>>>1,reg>1?1:0);
+  const a=n[3];if(kind(a)===T.CTRL&&phase(a)>=1&&phase(a)<=9&&!outcome(position(a)))return serial((1<<18)|masks(normalize(position(a)).p));
+  return s;
+ }
+ if(t===T.RESPONSE){return (s&0x7ff)|(incoming(s,n)===3?1<<11:0);}
+ if(t===T.ROM||t===T.RETURN){
+  let r=route(s),v=incoming(s,n),b=0,effect=0;
+  for(const k of [4,6]){const a=n[k];if(trieType(kind(a))&&par(a)===OP[k]&&returning(a))b=returning(a);}
+  if(t===T.ROM){
+   if(tok(s)===3)r=0;
+   if(!r&&v){if(v===3){v=0;}else if(v-1===expected(s)){r=1;v=0;effect=3;}else{r=2;effect=4;}}
+  }
+  if(b)effect=5;else if(!effect&&v)effect=v===3?6:3; // Forwarding lanes record a green streak, while tok(s) retains the true 0/1 color.
+  const age=effect?TRAIL_AGE:Math.max(0,trailAge(s)-1),trail=effect|| (age?trailKind(s):0);
+  return (s&0x87f)|(v<<7)|(r<<9)|(b<<12)|(trail<<16)|(age<<19);
+ }
+
+ return s;
+}
+// Place the fixed optimal strategy in real CA cells before simulation begins.
+function strategy(){
+ const bin=atob(ROM64),table=new Map();
+ for(let i=0;i<bin.length;i+=3){const v=(bin.charCodeAt(i)<<16)|(bin.charCodeAt(i+1)<<8)|bin.charCodeAt(i+2),p=v>>>4,m=v&15;
+  if(m<1||m>9||table.has(p))throw Error('Invalid canonical CA ROM');
+  table.set(p,m);
+ }
+ if(table.size!==72)throw Error('Wrong canonical ROM size');
+ return table;
+}
+// Sparse synchronous CA. Only a changed pixel and its Moore neighbors can need reevaluation.
+class Grid{
+ constructor(w,h){this.w=w;this.h=h;this.a=new Uint32Array(w*h);this.queued=new Uint8Array(w*h);this.nextQueued=new Uint8Array(w*h);this.q=[];this.nq=[];this.neigh=new Uint32Array(8);this.ci=[];this.cv=[];this.onChange=null;}
+ put(x,y,s){if(x<0||y<0||x>=this.w||y>=this.h)throw Error('layout out of bounds '+x+','+y);this.a[y*this.w+x]=s;}
+ at(x,y){return this.a[y*this.w+x];}
+ wake(i){if(i>=0&&i<this.a.length&&!this.queued[i]){this.queued[i]=1;this.q.push(i);}}
+ touch(i){const s=this.a[i],t=kind(s);if(t!==T.BOARD&&t!==T.BUTTON&&t!==T.CORNER)return false;const v=id(s);if(t!==T.BOARD&&!v)return false;this.a[i]=t===T.BOARD?s|(1<<18):(s&~(15<<7))|(v<<7);if(this.onChange)this.onChange(i,this.a[i]);const x=i%this.w,y=(i/this.w)|0;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)if(x+dx>=0&&x+dx<this.w&&y+dy>=0&&y+dy<this.h)this.wake(i+dy*this.w+dx);return true;}
+ step(){const {a,w,h,q,queued,nq,nextQueued,neigh,ci,cv}=this;if(!q.length)return 0;ci.length=cv.length=0;for(let j=0;j<q.length;j++){const i=q[j],s=a[i];queued[i]=0;if(kind(s)===T.STATIC)continue;const x=i%w,y=(i/w)|0;for(let k=0;k<8;k++){const xx=x+DX[k],yy=y+DY[k];neigh[k]=xx>=0&&xx<w&&yy>=0&&yy<h?a[i+DY[k]*w+DX[k]]:0;}const v=rule(s,neigh);if(v!==s){ci.push(i);cv.push(v);}}
+ for(let j=0;j<ci.length;j++){const i=ci[j];a[i]=cv[j];if(this.onChange)this.onChange(i,cv[j]);const x=i%w,y=(i/w)|0;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const xx=x+dx,yy=y+dy;if(xx<0||xx>=w||yy<0||yy>=h)continue;const z=i+dy*w+dx;if(!nextQueued[z]&&kind(a[z])!==T.STATIC){nextQueued[z]=1;nq.push(z);}}}
+ q.length=0;this.q=nq;this.nq=q;this.queued=nextQueued;this.nextQueued=queued;return ci.length;}
+}
+if(typeof module!=='undefined')module.exports={T,DX,DY,OP,P3,ORDER,digit,outcome,kind,par,up,down,glyph,mark,id,tree,ctrl,position,phase,rule,strategy,Grid,serialToken,tok,route,expected,returning,trailKind,trailAge};
+function layout(w,h,table=strategy(),stencil=null){
+ const g=new Grid(w,h),margin=Math.max(5,Math.floor(w*.018)),strip=Math.max(65,Math.floor(w*.34)),cx=w-strip,cy=Math.max(22,Math.floor(h*.075));
+ const gap=Math.max(4,Math.floor(w*.012)),side=Math.floor(Math.min((cx-2*margin-3*gap-Math.max(18,Math.floor(w*.08)))/3,(h-cy-80-10*gap)/3));
+ if(side<12||h-cy-8<table.size)throw Error('screen too small for layout');
+ const bx=margin+gap,by=cy+gap*2,boardEnd=by+3*side+2*gap;
+ const dir=(dx,dy)=>DX.findIndex((x,i)=>x===dx&&DY[i]===dy);
+ const cols=[0,1,2].map(i=>bx+i*(side+gap));
+ const H=(x,y,s)=>g.put(x,y,s);
+ H(cx,cy,ctrl(0,0));
+ for(let x=cols[0]-1;x<cx;x++)H(x,cy,tree(T.WIRE,4));
+ const lh=Math.max(10,Math.min(Math.floor(side*.30),Math.floor((h-boardEnd-6*gap-4)/6)));
+ const bottom=boardEnd+gap+6*lh+5*gap;
+ for(let c=0;c<3;c++){const x=cols[c]-1,end=c===0?Math.min(h-2,bottom):boardEnd-1;for(let y=cy+1;y<=end;y++)H(x,y,tree(T.WIRE,1));}
+ for(let r=0;r<3;r++)for(let c=0;c<3;c++){
+  const x0=cols[c],y0=by+r*(side+gap),i=r*3+c+1;
+  for(let y=0;y<side;y++)for(let x=0;x<side;x++){
+   if(!x&&!y)H(x0,y0,tree(T.CORNER,3,i));
+   else H(x0+x,y0+y,board(Math.floor(x*64/side),Math.floor(y*64/side),x&&y?0:y?1:2));
+  }
+ }
+ // Each label is a pixel tree whose glyphs are compiled into its initial state.
+ const labels=['YOUR TURN','THINKING','YOU WIN','COMPUTER WINS','DRAW','CLEAR / RESET'];
+ const labelWidth=Math.max(12,Math.min(cx-bx-gap-2,Math.floor(side*2.65)));
+ for(let j=0;j<labels.length;j++){
+  const y0=boardEnd+gap+j*(lh+gap);if(y0+lh>=h)break;
+  const m=stencil?stencil(labels[j],labelWidth,lh):null;
+  for(let y=0;y<lh;y++)for(let x=0;x<labelWidth;x++){
+   const d=x&&y?0:y?1:3,paint=m?m[y*labelWidth+x]:1;
+   H(bx+x,y0+y,tree(j===5?T.BUTTON:T.STATUS,d,j===5?10:j+1,paint?1:0,paint&&(j===0||j===5)?1:0));
+  }
+ }
+ // Compile the strategy into a planar binary trie. No runtime table access.
+ // At a two-way fork the red test is first; a mismatch continues south to the green test.
+ // Every horizontal edge proceeds east, every sibling edge south. Return pulses reverse parent links.
+ const step=Math.min(12,Math.floor((h-cy-5)/table.size));
+ if(step<1)throw Error('Screen too short for the strategy trie; use portrait mode.');
+ const root={};for(const [p,m] of table){let node=root,key=masks(p);for(let d=0;d<18;d++){const bit=(key>>>d)&1;node=node[bit]??=( {} );}const i=m-1;node.xy=(i%3)|((Math.floor(i/3))<<2);}
+ let count=0;function rows(node){if(node.xy!==undefined){node.y=cy+1+count++*step;return;}if(node[0])rows(node[0]);if(node[1])rows(node[1]);node.y=(node[0]||node[1]).y;}
+ rows(root);const dx=Math.floor((strip-4)/18);if(dx<2)throw Error('Screen too narrow for trie.');
+ H(cx+1,cy,serial());
+ function build(node,d,parent){const x=cx+1+d*dx,y=node.y;
+  if(d===18){H(x,y,leaf(parent,node.xy));return;}
+  const first=node[0]?0:1,child=node[first];H(x,y,wire(T.ROM,parent,first));
+  for(let xx=x+1;xx<x+dx;xx++)H(xx,y,wire(T.RETURN,3,first));build(child,d+1,3);
+  if(node[0]&&node[1]){const yy=node[1].y;for(let j=y+1;j<yy;j++)H(x,j,wire(T.RETURN,1));H(x,yy,wire(T.ROM,1,1));for(let xx=x+1;xx<x+dx;xx++)H(xx,yy,wire(T.RETURN,3,1));build(node[1],d+1,3);}
+ }
+ build(root,0,1);
+
+ return {g,cx,cy,bx,by,side,gap,boardEnd,lh,labelWidth,tableSize:table.size,step};
+}
+if(typeof module!=='undefined')Object.assign(module.exports,{layout,masks,bxval,byval,bm,shape,bd,bu,bc});
+// The only host actions are initializing cells, touching one cell, advancing the
+// local CA, and displaying its existing states. Signal flares contain no logic.
+const canvas=document.getElementById('screen'),ctx=canvas.getContext('2d',{alpha:false});
+const fx=document.getElementById('signals'),fxCtx=fx.getContext('2d',{alpha:true});
+const tmp=document.createElement('canvas'),tc=tmp.getContext('2d',{willReadFrequently:true});
+let L,img,rgba,dirty,resizeTimer,lastFrame=0,stepCredit=0;
+const hotCells=new Set();let fxDirty=true;
+function glow(c,age){const f=.24+.76*Math.min(1,age/TRAIL_AGE);return ((Math.round((c>>>16)*f)<<16)|(Math.round((c>>>8&255)*f)<<8)|Math.round((c&255)*f));}
+function coordinateColor(s){
+ const x=bxval(s)/63,y=byval(s)/63;
+ // Restrained amethyst-to-teal gradient. This uses only coordinates in s.
+ const r=Math.round(31+82*(1-y)+38*x);
+ const g=Math.round(21+98*y);
+ const b=Math.round(73+82*(1-x)+17*(1-y));
+ return (r<<16)|(g<<8)|b;
+}
+function mixColor(a,b,weight){const f=Math.max(0,Math.min(1,weight)),q=1-f;
+ return (Math.round((a>>>16)*q+(b>>>16)*f)<<16)|
+        (Math.round(((a>>>8)&255)*q+((b>>>8)&255)*f)<<8)|
+         Math.round((a&255)*q+(b&255)*f);
+}
+// Transplanted from the original pre-neon binary reader. Its return trace is
+// a moving 0x45ff63 pulse whose brightness is held by the *cell state* and
+// fades linearly. No independent clock, motion path or host-side trail state.
+const ORIGINAL_READER_AGE=128;
+function originalReaderFade(rgb,age,maxAge=TRAIL_AGE){
+ const originalAge=ORIGINAL_READER_AGE*Math.max(0,Math.min(1,age/maxAge));
+ const f=.24+.76*Math.min(1,originalAge/ORIGINAL_READER_AGE);
+ return ((Math.round((rgb>>>16)*f)<<16)|
+         (Math.round(((rgb>>>8)&255)*f)<<8)|
+         Math.round((rgb&255)*f));
+}
+function mixColor(a,b,weight){
+ const f=Math.max(0,Math.min(1,weight)),q=1-f;
+ return (Math.round((a>>>16)*q+(b>>>16)*f)<<16)|
+        (Math.round(((a>>>8)&255)*q+((b>>>8)&255)*f)<<8)|
+         Math.round((a&255)*q+(b&255)*f);
+}
+function strikeShade(rgb,f){return originalReaderFade(rgb,f,1);}
+function greenStrike(base,age){
+ const f=Math.max(0,Math.min(1,age/TRAIL_AGE));
+ return mixColor(base,originalReaderFade(0x45ff63,age),f*.96);
+}
+function color(s){const t=kind(s);if(t===T.STATIC)return s||0x101022;
+ if(t===T.BOARD){if(bu(s))return 0xff36e9;const c=bc(s),m=bm(s);if(c===3)return 0xff4242;if(s&0x800000)return m===1?0xffca46:0x65e8ff;return coordinateColor(s);}
+ if(t===T.QUERY){const v=serialToken(s);return v===1?0xff343f:v===2?0x39ff72:v===3?0xffffff:0x565dcc;}
+ if(t===T.RESPONSE)return returning(s)?0x00ffff:0x565dcc;
+ if(t===T.ROM||t===T.RETURN){
+  const v=tok(s),r=returning(s),age=trailAge(s),k=trailKind(s);
+  const base=t===T.ROM?(expected(s)?0x35d05b:0xe93c45):
+    par(s)===3?(expected(s)?0x35d05b:0xe93c45):0x565dcc;
+  if(r)return 0x45ff63;
+  const hue=k===3?0x45ff63:k===4?0xff4bad:k===5?0x22f0ff:
+             k===6?0xffd659:k===1?0xff485d:k===2?0x45ff63:0xffef60;
+  if(age){const f=age/TRAIL_AGE;
+   return mixColor(base,originalReaderFade(hue,age),Math.pow(f,.8));
+  }
+  if(v)return v===1?0xff485d:v===2?0x45ff63:0xffffdb;
+  return base;
+ }
+ if(t===T.WIRE){const v=s>>>16,a=v&63;return a?((v>>>6)===1?greenStrike(0x565dcc,Math.min(TRAIL_AGE,Math.round(a*TRAIL_AGE/WIRE_TRAIL))):glow((v>>>6)===2?0x78f7ff:0xff3939,a*2)):0x565dcc;}
+ if(isTree(t)){const u=up(s),c=down(s),m=mark(s),g=glyph(s);
+  if(u)return u===10?0xff3535:0xff36e9;
+  if(c===24)return 0xff4242;
+  if(t===T.BUTTON)return g?0xff8e8c:0x40252c;
+  return m?0xdbeeff:g?0x395567:0x14212a;
+ }
+ if(t===T.CTRL){const c=phase(s);return (c===20||c===25)?0x00eaff:c===24?0xff4545:c>=1&&c<=9?0xffa12e:c>=10&&c<=18?0x45ff63:c>=21?0xffe138:0x467c8c;}
+ return s;
+}
+// Only moving/reading cells get a 5x5 visual flare. All other CA cells,
+// including every X/O pixel and text pixel, occupy exactly one physical pixel.
+// Unified signal palette. Each hue denotes a real CA event, but EVERY moving
+// bit, lookup result, return packet, and local control pulse uses the same
+// width, gradient head, and fading tail. Static cells remain one pixel wide.
+function flare(s){
+ const t=kind(s);
+ if(t===T.ROM||t===T.RETURN){
+  if(returning(s))return [0x45ff63,1];
+  const v=tok(s),age=trailAge(s),k=trailKind(s);
+  const hue=k===3?0x45ff63:k===4?0xff4bad:k===5?0x22f0ff:
+            k===6?0xffd659:k===1?0xff485d:k===2?0x45ff63:0xffef60;
+  if(age>0){const f=age/TRAIL_AGE;
+   return [hue,.07+.93*f];
+  }
+  if(v)return [v===1?0xff485d:v===2?0x36ff68:0xffffdb,1];
+  return null;
+ }
+ if(t===T.QUERY){const v=serialToken(s);return v?[v===1?0xff485d:v===2?0x36ff68:0xffffdb,1]:null;}
+ if(t===T.RESPONSE)return returning(s)?[0x45ff63,1]:null;
+ if(t===T.WIRE){const v=s>>>16,a=v&63;
+  if(a>0){const hue=(v>>>6)===1?0x36ff68:(v>>>6)===2?0x22f0ff:0xff485d;
+   return [hue,Math.max(.08,Math.min(1,a/WIRE_TRAIL))];}
+  // Only a live local pulse gets a visual flare, never a dormant wire.
+  if(up(s)||down(s))return [up(s)===10?0xff485d:down(s)===24?0xff485d:0xff48e0,.92];
+  return null;
+ }
+ if(t===T.CORNER)return up(s)||down(s)?[0xffcf50,.92]:null;
+ return null;
+}
+function paint(i,s){const c=color(s),j=i*4;
+ rgba[j]=c>>>16;rgba[j+1]=(c>>>8)&255;rgba[j+2]=c&255;rgba[j+3]=255;
+ const x=i%L.g.w,y=(i/L.g.w)|0;
+ if(x<dirty[0])dirty[0]=x;if(y<dirty[1])dirty[1]=y;
+ if(x>dirty[2])dirty[2]=x;if(y>dirty[3])dirty[3]=y;
+ if(flare(s))hotCells.add(i);else hotCells.delete(i);
+ fxDirty=true;
+}
+// Display-only enlargement: one linear gradient with a single slanted front.
+// Its position and direction come solely from current local 24-bit CA states.
+// There is no animation clock, positional memory, or nonlocal gameplay logic.
+const SIGNAL_STROKE=9, READER_TRAIL_PIXELS=42;
+const ribbonCache=new Map();
+function caReaderSprite(hue){
+ let sprite=ribbonCache.get(hue);if(sprite)return sprite;
+ const rear=READER_TRAIL_PIXELS, front=6, half=(SIGNAL_STROKE-1)/2;
+ const c=document.createElement('canvas');
+ c.width=rear+front+1;c.height=SIGNAL_STROKE;
+ const ct=c.getContext('2d',{alpha:true});
+ ct.translate(rear,half);
+ // Continuous ribbon; a single diagonal line forms its leading boundary.
+ ct.beginPath();
+ ct.moveTo(-rear,-half);
+ ct.lineTo(front,-half);
+ ct.lineTo(front-SIGNAL_STROKE+1,half);
+ ct.lineTo(-rear,half);
+ ct.closePath();
+ const r=hue>>>16,g=(hue>>>8)&255,b=hue&255;
+ const grad=ct.createLinearGradient(-rear,0,front,0);
+ const rgba=(k,a)=>`rgba(${Math.round(r*k)},${Math.round(g*k)},${Math.round(b*k)},${a})`;
+ // Fade follows the motion direction; the original vivid green tip is intact.
+ grad.addColorStop(0,rgba(.15,0));
+ grad.addColorStop(.22,rgba(.34,.18));
+ grad.addColorStop(.52,rgba(.60,.55));
+ grad.addColorStop(.80,rgba(.87,.93));
+ grad.addColorStop(.94,rgba(1,1));
+ grad.addColorStop(1,'rgba(232,255,229,1)');
+ ct.fillStyle=grad;ct.fill();
+ sprite={canvas:c,rear,half};ribbonCache.set(hue,sprite);
+ return sprite;
+}
+function isPulseHead(s){
+ const t=kind(s);
+ if(t===T.ROM||t===T.RETURN)return !!(tok(s)||returning(s));
+ if(t===T.QUERY)return !!serialToken(s);
+ if(t===T.RESPONSE)return !!returning(s);
+ if(t===T.WIRE){
+  const raw=s>>>16,age=raw&63;
+  return age>=WIRE_TRAIL-2||(!age&&(up(s)||down(s)));
+ }
+ if(t===T.CORNER)return !!(up(s)||down(s));
+ return false;
+}
+function directionOf(s){
+ const t=kind(s),d=t===T.QUERY?3:par(s);
+ const isReverse=returning(s)&&(t===T.ROM||t===T.RETURN||t===T.RESPONSE);
+ const sign=isReverse?1:-1;
+ const dx=Math.sign(DX[d])*sign,dy=Math.sign(DY[d])*sign;
+ return dx||dy?[dx,dy]:[1,0];
+}
+function drawSignals(){
+ if(!fxDirty||!L)return;
+ fxCtx.clearRect(0,0,fx.width,fx.height);
+ const width=L.g.w;
+ for(const i of hotCells){
+  const s=L.g.a[i];
+  if(!isPulseHead(s))continue;
+  const fl=flare(s);if(!fl)continue;
+  const [hue]=fl,[dx,dy]=directionOf(s);
+  const sprite=caReaderSprite(hue);
+  const x=i%width+.5,y=Math.floor(i/width)+.5;
+  fxCtx.save();fxCtx.translate(x,y);fxCtx.rotate(Math.atan2(dy,dx));
+  fxCtx.drawImage(sprite.canvas,-sprite.rear,-sprite.half);
+  fxCtx.restore();
+ }
+ fxDirty=false;
+}
+function stencil(text,w,h){tmp.width=w;tmp.height=h;tc.clearRect(0,0,w,h);tc.fillStyle='#fff';tc.textBaseline='middle';tc.textAlign='left';let f=Math.max(7,Math.floor(h*.65));tc.font=`bold ${f}px monospace`;while(tc.measureText(text).width>w-4&&f>5)tc.font=`bold ${--f}px monospace`;tc.fillText(text,2,h/2);const d=tc.getImageData(0,0,w,h).data;return Uint8Array.from({length:w*h},(_,i)=>d[i*4+3]>110?1:0);}
+function label(text,x,y,w,h,c){const a=stencil(text,w,h);for(let j=0;j<h;j++)for(let i=0;i<w;i++)if(a[j*w+i]&&x+i<L.g.w&&y+j<L.g.h)L.g.put(x+i,y+j,c&0xfffff0);}
+function init(){
+ const d=devicePixelRatio||1;
+ const w=Math.max(240,Math.round(canvas.clientWidth*d)),h=Math.max(360,Math.round(canvas.clientHeight*d));
+ canvas.width=w;canvas.height=h;fx.width=w;fx.height=h;
+ ctx.imageSmoothingEnabled=false;
+ L=layout(w,h,strategy(),stencil);
+ const top=Math.max(7,Math.floor(L.cy/3)),leftWidth=Math.max(12,L.cx-L.bx-10),seg=Math.floor(leftWidth/3);
+ label('TIC TAC TOE',L.bx,1,leftWidth,top,0xb4d8e0);
+ label('TOUCH',L.bx,top,seg,top,0xff35e0);label('RED/GREEN BITS',L.bx+seg,top,seg,top,0x54ff70);label('MATCH',L.bx+2*seg,top,seg,top,0xffee10);
+ label('REPLY',L.bx,2*top,seg,top-2,0x00fff0);label('X AT CORNER / O REPLY',L.bx+seg,2*top,seg,top-2,0xffc940);label('RESET',L.bx+2*seg,2*top,seg,top-2,0xff4040);
+ label('72 STORED RESPONSES',L.cx-Math.floor(w*.08),1,w-L.cx+Math.floor(w*.08)-2,top,0xb4d8e0);label('RED 0 / GREEN 1',L.cx,top,w-L.cx-2,top,0x7297a0);
+ label('GREEN READER / RETURN',L.cx,2*top,w-L.cx-2,top-2,0x7297a0);
+ lastFrame=0;stepCredit=0;
+ img=ctx.createImageData(w,h);rgba=img.data;hotCells.clear();dirty=[w,h,-1,-1];for(let i=0;i<L.g.a.length;i++)paint(i,L.g.a[i]);ctx.putImageData(img,0,0);dirty=[w,h,-1,-1];L.g.onChange=paint;drawSignals();
+}
+// All CA cells update by the same rule and same clock. No host-side game decisions,
+// pan/zoom, scene graph, external signal animations, game-state decisions or external game representation.
+const fullscreenGate=document.getElementById('fullscreenGate');
+const fullscreenButton=document.getElementById('fullscreenButton');
+const fullscreenMessage=document.getElementById('fullscreenMessage');
+let running=false,wasStarted=false,requestPending=false;
+const isFullscreen=()=>!!(document.fullscreenElement||document.webkitFullscreenElement);
+async function startFullscreen(){
+ if(requestPending)return;requestPending=true;
+ try{
+  const root=document.documentElement,req=root.requestFullscreen||root.webkitRequestFullscreen;
+  if(!isFullscreen()){
+   if(!req)throw Error('Fullscreen not available in this browser');
+   await req.call(root);
+  }
+  if(!isFullscreen())throw Error('Fullscreen permission denied');
+  fullscreenGate.hidden=true;
+  if(!wasStarted){init();wasStarted=true;}
+  running=true;lastFrame=0;
+ }catch(e){running=false;fullscreenGate.hidden=false;fullscreenMessage.textContent='Fullscreen blocked. Download this HTML and open it directly in Chrome.';
+ }finally{requestPending=false;}
+}
+fullscreenButton.addEventListener('click',startFullscreen);
+for(const ev of ['fullscreenchange','webkitfullscreenchange'])document.addEventListener(ev,()=>{
+ if(wasStarted&&!isFullscreen()){running=false;fullscreenGate.hidden=false;fullscreenMessage.textContent='Fullscreen exited. Tap to resume the same CA.';}
+});
+// One uniform CA clock; the display never advances a signal independently.
+function tick(now){
+ if(running&&L){const dt=lastFrame?Math.min(50,now-lastFrame):0;lastFrame=now;
+  if(L.g.q.length)stepCredit=Math.min(128,stepCredit+dt*L.g.h*.00034);else stepCredit=0;
+  const start=performance.now();while(L.g.q.length&&stepCredit>=1&&performance.now()-start<11){L.g.step();stepCredit--;}
+  if(dirty[2]>=dirty[0]){ctx.putImageData(img,0,0,dirty[0],dirty[1],dirty[2]-dirty[0]+1,dirty[3]-dirty[1]+1);dirty=[L.g.w,L.g.h,-1,-1];}
+  drawSignals();
+ }requestAnimationFrame(tick);
+}
+canvas.addEventListener('pointerdown',e=>{e.preventDefault();if(!running||!L)return;
+ const r=canvas.getBoundingClientRect(),x=Math.min(L.g.w-1,Math.max(0,Math.floor((e.clientX-r.left)*L.g.w/r.width))),y=Math.min(L.g.h-1,Math.max(0,Math.floor((e.clientY-r.top)*L.g.h/r.height)));
+ L.g.touch(y*L.g.w+x);
+},{passive:false});
+window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{
+ if(!L||!running)return;const w=Math.max(240,Math.round(canvas.clientWidth*(devicePixelRatio||1))),h=Math.max(360,Math.round(canvas.clientHeight*(devicePixelRatio||1)));
+ if(w!==L.g.w||h!==L.g.h){running=false;wasStarted=false;fullscreenGate.hidden=false;fullscreenMessage.textContent='Screen resolution changed; re-enter to initialize the CA at its new logical cell resolution.';}
+},160);});
+requestAnimationFrame(tick);
+</script></body></html>
